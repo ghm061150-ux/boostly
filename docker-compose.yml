@@ -1,0 +1,40 @@
+# Isolated deployment for a shared Ubuntu VPS that already runs other bots.
+#
+# Everything here is namespaced with "boostly-giveaway" so it can never
+# collide with another project's container, network, volume, or port --
+# even if that other project also uses Docker Compose independently in its
+# own folder. Nothing here touches system Python, system nginx, or any
+# other container: `docker compose down` in this folder only ever affects
+# this one service.
+#
+# Usage (from this folder):
+#   cp .env.example .env   # then fill it in
+#   docker compose up -d --build
+#   docker compose logs -f
+services:
+  boostly-giveaway-bot:
+    build: .
+    container_name: boostly-giveaway-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - PORT=8080
+    # Host port is deliberately high/unusual and only bound to localhost --
+    # nothing on the VPS's public interface changes, so other services'
+    # ports (80/443/etc for other bots or nginx) are never at risk. Pick a
+    # different HOST port below if 8097 happens to already be taken; see
+    # the "pick a free port" note in VPS_DEPLOY.md.
+    ports:
+      - "127.0.0.1:8097:8080"
+    volumes:
+      - boostly_giveaway_data:/data
+    networks:
+      - boostly_giveaway_net
+
+volumes:
+  boostly_giveaway_data:
+    name: boostly_giveaway_data
+
+networks:
+  boostly_giveaway_net:
+    name: boostly_giveaway_net
