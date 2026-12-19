@@ -62,6 +62,8 @@ def init_db():
         cols = {r["name"] for r in c.execute("PRAGMA table_info(giveaways)")}
         if "starts_at" not in cols:
             c.execute("ALTER TABLE giveaways ADD COLUMN starts_at TEXT")
+        if "legacy" not in cols:
+            c.execute("ALTER TABLE giveaways ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0")
         if "prize_groups" not in cols:
             c.execute("ALTER TABLE giveaways ADD COLUMN prize_groups TEXT DEFAULT ''")
         if "channels_posted" not in cols:
@@ -152,6 +154,17 @@ def norm_channel(raw):
     if s.lstrip("-").isdigit():
         return s
     return s if s.startswith("@") else "@" + s
+
+
+def mark_legacy_once():
+    """Everything that existed before this release is 'legacy': the scheduler
+    never auto-ends, announces or posts anything for those rows."""
+    with db.conn() as c:
+        done = c.execute("SELECT value FROM giveaway_rates WHERE key='legacy_marked'").fetchone()
+        if done:
+            return
+        c.execute("UPDATE giveaways SET legacy=1")
+        c.execute("INSERT INTO giveaway_rates(key,value) VALUES('legacy_marked','1')")
 
 
 def new_public_id():
@@ -257,15 +270,16 @@ def get_giveaway(gid=None, public_id=None):
 
 
 def list_giveaways(status=None, owner_id=None, limit=200):
-    q = "SELECT * FROM giveaways"
+    q = ("SELECT g.*, (SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id) AS entries_count, "
+         "(SELECT COUNT(*) FROM giveaway_flags f WHERE f.giveaway_id=g.id) AS flags_count FROM giveaways g")
     where, args = [], []
     if status:
-        where.append("status=?"); args.append(status)
+        where.append("g.status=?"); args.append(status)
     if owner_id:
-        where.append("owner_id=?"); args.append(owner_id)
+        where.append("g.owner_id=?"); args.append(owner_id)
     if where:
         q += " WHERE " + " AND ".join(where)
-    q += " ORDER BY id DESC LIMIT ?"; args.append(limit)
+    q += " ORDER BY g.id DESC LIMIT ?"; args.append(limit)
     with db.conn() as c:
         return [dict(r) for r in c.execute(q, args)]
 

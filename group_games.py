@@ -12,6 +12,7 @@ with a few test sends before a real round (see VALUE_CHECK_NOTE).
 import asyncio
 import logging
 import random
+import re
 from datetime import datetime, timedelta, timezone
 
 from aiogram import F
@@ -161,7 +162,9 @@ def btn(text, cb, style=None, icon_key=None):
     if style:
         kw["style"] = style
     if icon_key and EMO.get(icon_key):
+        # the premium icon replaces the plain emoji, so drop the plain one (no double emoji)
         kw["icon_custom_emoji_id"] = EMO[icon_key]
+        text = re.sub(r"^[^\w\s]+\s*", "", text) or text
     try:
         return InlineKeyboardButton(text=text, callback_data=cb, **kw)
     except Exception:

@@ -3822,9 +3822,11 @@ async def giveaway_scheduler():
     while True:
         try:
             for g in gdb.list_giveaways(status=gdb.STATUS_SCHEDULED, limit=500):
+                if g.get("legacy"): continue
                 if not g["starts_at"] or g["starts_at"] <= db.now():
                     await publish_giveaway(g["id"])
             for g in gdb.list_giveaways(status=gdb.STATUS_ACTIVE, limit=500):
+                if g.get("legacy"): continue
                 try:
                     ends = datetime.fromisoformat(g["ends_at"])
                 except Exception:
@@ -3929,6 +3931,7 @@ async def notify_owner_deploy():
 async def main():
     db.init_db(OWNER_ID,DEVELOPER_ID)
     gdb.init_db()
+    gdb.mark_legacy_once()
     group_games.init_games_db()
     if db.setting("force_join_v11_migrated","0") != "1":
         if db.mandatory_channels():
