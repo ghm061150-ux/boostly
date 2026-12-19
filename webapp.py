@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 import giveaways_db as gdb
+from profile_card import render_card, verify_card
 
 log = logging.getLogger("boostly.webapp")
 
@@ -332,6 +333,24 @@ def routes(app):
         if g["status"] == gdb.STATUS_PENDING:
             await notify_management_group(app, g)
         return web.json_response(giveaway_public(g, u["id"]))
+
+    @r.get("/card/{uid}")
+    async def profile_card(request):
+        """Profile card as a JPEG for inline results. Values come in the URL and are
+        signed with the bot token, so nobody can ask for someone else's card."""
+        q = request.query
+        try:
+            uid = int(request.match_info["uid"])
+            name = q.get("n", "")[:40]
+            prem = q.get("p", "0") == "1"
+            c, won, joined = int(q.get("c", 0)), int(q.get("w", 0)), int(q.get("j", 0))
+        except ValueError:
+            return web.Response(status=400)
+        if not verify_card(app["bot_token"], uid, name, prem, c, won, joined, q.get("s", "")):
+            return web.Response(status=403)
+        data = render_card(name, prem, c, won, joined)
+        return web.Response(body=data, content_type="image/jpeg",
+                            headers={"Cache-Control": "public, max-age=300"})
 
     @r.get("/api/drafts/{did}")
     async def draft_get(request):

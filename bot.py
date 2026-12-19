@@ -34,6 +34,7 @@ REQUIRED_ADMIN_ACCOUNT = "@Parsa_0102"
 OWNER_NOTIFY_USERNAME = os.getenv("OWNER_NOTIFY_USERNAME", "@zigge").strip()
 OWNER_NOTIFY_CHAT_ID = os.getenv("OWNER_NOTIFY_CHAT_ID", "").strip()
 WEB_PORT = int(os.getenv("PORT", "8080"))
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")  # e.g. https://xxx.up.railway.app
 MINIAPP_URL = os.getenv("MINIAPP_URL", "").strip().rstrip("/")
 BOT_NAME = "Boostly Ads"
 if not TOKEN:
@@ -2677,7 +2678,7 @@ async def gwa_paidwin_cb(cq:CallbackQuery):
     except Exception: pass
     await cq.answer("ثبت شد.")
 
-from aiogram.types import ErrorEvent, InlineQuery, InlineQueryResultArticle, InputTextMessageContent
+from aiogram.types import ErrorEvent, InlineQuery, InlineQueryResultArticle, InlineQueryResultPhoto, InputTextMessageContent
 
 TTT_LINES=[(0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6)]
 
@@ -2753,25 +2754,25 @@ async def inline_menu(iq: InlineQuery):
             reply_markup=markup)
     results = []
     if want("پروفایل", "profile", "من"):
+        from profile_card import sign_card
         created = len(gdb.list_giveaways(owner_id=uid))
         won = len(gdb.my_wins(uid))
         joined = gdb.user_joined_count(uid)
-        badge = " <b>TGP</b>" if getattr(iq.from_user, "is_premium", False) else ""
-        card = (f"👤 <b>{esc(iq.from_user.first_name or 'کاربر')}</b>{badge}\n━━━━━━━━━━━━\n"
-                f"{ge('trophy','🎰')} گیووی‌های ساخته‌شده: <b>{created}</b>\n"
-                f"{ge('won','🏆')} برنده شده: <b>{won}</b>\n"
-                f"{ge('participants','👥')} شرکت کرده: <b>{joined}</b>")
-        results.append(article("profile", "👤 پروفایل من", f"{created} ساخته · {won} برد · {joined} شرکت", card))
-    if want("گیووی", "فعال", "giveaway"):
-        active = gdb.list_giveaways(status=gdb.STATUS_ACTIVE, limit=50)
-        if q and not any(k in qn for k in ("گیووی", "فعال", "giveaway")):
-            active = [g for g in active if qn in g["title"].lower()]
-        for g in active[:5]:
-            results.append(article(f"gw_{g['public_id']}", f"🎁 {g['title']}",
-                f"🏆 {g['winners_count']} برنده · {g['entries_count']} شرکت‌کننده",
-                f"🎰 <b>{esc(g['title'])}</b>\n🎁 {esc(g['prize_text'])}"))
-        if not active:
-            results.append(article("gw_none", "فعلاً گیووی فعالی نیست", "", "فعلاً گیووی فعالی نیست."))
+        name = iq.from_user.first_name or "کاربر"
+        prem = bool(getattr(iq.from_user, "is_premium", False))
+        if PUBLIC_BASE_URL:
+            sig = sign_card(bot.token, uid, name[:40], prem, created, won, joined)
+            url = (f"{PUBLIC_BASE_URL}/card/{uid}?n={quote(name[:40])}&p={1 if prem else 0}"
+                   f"&c={created}&w={won}&j={joined}&s={sig}")
+            results.append(InlineQueryResultPhoto(id="profile", photo_url=url, thumbnail_url=url,
+                                                  title="👤 پروفایل من"))
+        else:
+            badge = " <b>TGP</b>" if prem else ""
+            card = (f"👤 <b>{esc(name)}</b>{badge}\n━━━━━━━━━━━━\n"
+                    f"{ge('trophy','🎰')} ساخته‌شده: <b>{created}</b>\n"
+                    f"{ge('won','🏆')} برنده: <b>{won}</b>\n"
+                    f"{ge('participants','👥')} شرکت‌کرده: <b>{joined}</b>")
+            results.append(article("profile", "👤 پروفایل من", f"{created} ساخته · {won} برد · {joined} شرکت", card))
     if want("برترین", "top", "دعوت"):
         tops = gdb.global_top_referrers(10)
         lines = [f"{ge('num_'+str(i), chr(0x31+i-1)+'️⃣') if i<=5 else str(i)+'.'} {esc(('@'+t['username']) if t.get('username') else (t.get('first_name') or str(t['user_id'])))} — {t['n']} دعوت"

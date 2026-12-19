@@ -57,8 +57,10 @@ DICE_FACE = {1: "5456269518751948393", 2: "5456250195694080809", 3: "54563828028
 # ---------------- value tables ----------------
 # VALUE_CHECK_NOTE: dice (🎲) and dart (🎯) are plain 1..6, safe.
 # Slot/football/basketball mappings below are guesses. Test them first.
-SLOT_VALUES = {"777": [64]}                    # only 777 enabled until verified
-SLOT_LABELS = {"777": "7️⃣7️⃣7️⃣"}
+# Telegram slot value (1..64) per symbol. Only 777 is a guess so far; fill the rest
+# with the calibration tool: an admin sends 🎰 in the group and the bot replies
+# with the value it got (see on_dice). Empty list = not calibrated yet.
+SLOT_VALUES = {"777": [64], "grape": [], "bar": [], "lemon": []}
 FOOTBALL_VALUES = {"goal": [3, 4, 5], "post": [2], "out": [1]}   # guess
 BASKETBALL_VALUES = {"goal": [4, 5], "rim": [2], "stuck": [3], "out": [1]}  # guess
 
@@ -68,7 +70,7 @@ CHOICE_GAMES = {"casino", "football", "basketball"}  # pick from a list
 NUMBER_GAMES = {"dice", "dart"}                      # pick 1..6 with ➕➖
 
 OUTCOME_LABEL = {
-    "casino": {"777": "🎰 ۷۷۷"},
+    "casino": {"777": "۷۷۷", "grape": "انگور", "bar": "بار", "lemon": "لیمو"},
     "football": {"goal": "⚽ گل", "post": "🥅 تیرک", "out": "🚫 اوت"},
     "basketball": {"goal": "⚽ گل", "rim": "🏀 برخورد با سبد", "stuck": "🤏 گیر کردن", "out": "🚫 اوت"},
 }
@@ -77,6 +79,14 @@ OUTCOME_LABEL = {
 # ---------------- storage ----------------
 def init_games_db():
     with db.conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS gm_settings(chat_id INTEGER PRIMARY KEY)")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(gm_settings)")}
+        for name, ddl in [("mode", "TEXT DEFAULT 'one'"), ("tries", "INTEGER DEFAULT 1"),
+                          ("duration_min", "INTEGER DEFAULT 0"), ("notify_start", "INTEGER DEFAULT 1"),
+                          ("notify_win", "INTEGER DEFAULT 1"), ("notify_end", "INTEGER DEFAULT 1"),
+                          ("show_list", "INTEGER DEFAULT 1"), ("winners_limit", "INTEGER DEFAULT 3")]:
+            if name not in cols:
+                c.execute(f"ALTER TABLE gm_settings ADD COLUMN {name} {ddl}")
         c.executescript("""
         CREATE TABLE IF NOT EXISTS gm_settings(
           chat_id INTEGER PRIMARY KEY, mode TEXT DEFAULT 'one', tries INTEGER DEFAULT 1,
@@ -233,7 +243,8 @@ async def cb_pick_kind(cq: CallbackQuery):
     WIZ[key] = {"kind": kind, "target": None}
     if kind in CHOICE_GAMES:
         if kind == "casino":
-            opts = [("🎰 ۷۷۷", "777", "slot_777")]
+            opts = [("۷۷۷", "777", "slot_777"), ("انگور", "grape", "slot_grape"),
+                    ("بار", "bar", "slot_bar"), ("لیمو", "lemon", "slot_lemon")]
         elif kind == "football":
             opts = [("⚽ گل", "goal", "football"), ("🥅 تیرک", "post", "football"), ("🚫 اوت", "out", "football")]
         else:
@@ -290,23 +301,33 @@ async def cb_go(cq: CallbackQuery):
     start_session(cq.message.chat.id, kind, target, s)
     WIZ.pop(key, None)
     if s["notify_start"]:
-        extra = ""
-        if s["duration_min"]:
-            extra = f"\n⏱ مدت: {s['duration_min']} دقیقه"
-        else:
-            extra = "\n⏱ تا وقتی ادمین /end بزنه"
-        mode_txt = "فقط اولین نفر برنده میشه" if s["mode"] == "one" else "همه‌ی کسایی که مقدار رو بیارن برنده‌ن"
-        tries_txt = "نامحدود" if not s["tries"] else f"{s['tries']} بار"
-        await cq.message.answer(
-            f"{pe('start','🚀')} <b>بازی شروع شد!</b>\n🎯 برنده: {esc(target_label(kind, target))}\n"
-            f"{pe('mode_one','👤')} {mode_txt}\n{pe('tries','🔁')} هر کاربر: {tries_txt}{extra}",
-            parse_mode="HTML")
+        await cq.message.answer(start_text(kind, target, s), parse_mode="HTML")
     await cq.message.edit_text(f"{pe('start','🚀')} بازی شروع شد. نتیجه‌ها رو بفرستین!", parse_mode="HTML")
     await cq.answer()
 
 
 async def cb_noop(cq: CallbackQuery):
     await cq.answer()
+
+
+SLOT_KEY = {"777": "slot_777", "grape": "slot_grape", "bar": "slot_bar", "lemon": "slot_lemon"}
+
+
+def start_text(kind, target, s):
+    if kind == "casino":
+        ikon = pe(SLOT_KEY.get(target, "casino"), "🎰")
+    else:
+        ikon = pe(kind, GAME_KIND[kind])
+    mode = "👤 فقط اولین نفر" if s["mode"] == "one" else "👥 همه‌ی کسایی که بیارن"
+    tries = "نامحدود" if not s["tries"] else f"{s['tries']} بار"
+    limit = 1 if s["mode"] == "one" else s["winners_limit"]
+    dur = f"{s['duration_min']} دقیقه" if s["duration_min"] else "تا وقتی ادمین /end بزنه"
+    return (f"{pe('start','🚀')} <b>بازی شروع شد!</b>\n\n"
+            f"{ikon} <b>برنده:</b> {esc(target_label(kind, target))}\n"
+            f"{pe('mode_one','👤')} <b>حالت:</b> {mode}\n"
+            f"{pe('tries','🔁')} <b>هر کاربر:</b> {tries}\n"
+            f"🥇 <b>تعداد برنده:</b> {limit}\n"
+            f"{pe('duration','⏱')} <b>مدت:</b> {dur}")
 
 
 async def cb_back(cq: CallbackQuery):
@@ -325,6 +346,8 @@ def adv_markup(s):
     def tog(v): return "✅ روشن" if v else "❌ خاموش"
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn(f"حالت برنده: {mode_txt}", "gm:mode", "primary", "mode_one")],
+        [btn("➖", "gm:wl:-1", "danger", "minus"), btn(f"🥇 تعداد برنده: {s['winners_limit']}", "gm:noop", "primary"),
+         btn("➕", "gm:wl:1", "success", "plus")],
         [btn("➖", "gm:tries:-1", "danger", "minus"), btn(f"🔁 تعداد دفعه: {tries_txt}", "gm:noop", "primary"),
          btn("➕", "gm:tries:1", "success", "plus")],
         [btn("➖", "gm:dur:-10", "danger", "minus"), btn(f"⏱ مدت: {dur_txt}", "gm:noop", "primary"),
@@ -356,6 +379,8 @@ async def cb_adv_change(cq: CallbackQuery):
         set_setting(chat, "mode", "all" if s["mode"] == "one" else "one")
     elif action == "tries":
         set_setting(chat, "tries", max(0, min(10, s["tries"] + int(parts[2]))))
+    elif action == "wl":
+        set_setting(chat, "winners_limit", max(1, min(50, s["winners_limit"] + int(parts[2]))))
     elif action == "dur":
         set_setting(chat, "duration_min", max(0, min(600, s["duration_min"] + int(parts[2]))))
     elif action == "tg":
@@ -370,6 +395,10 @@ async def cb_adv_change(cq: CallbackQuery):
 async def on_dice(m: Message):
     kind = EMOJI_TO_KIND.get(m.dice.emoji)
     sess = get_session(m.chat.id)
+    if kind and not sess and await is_admin(m.bot, m.chat.id, m.from_user.id):
+        # calibration: admins send a dice with no round running and get its value back
+        await m.reply(f"🔎 مقدار این {m.dice.emoji}: <code>{m.dice.value}</code>", parse_mode="HTML")
+        return
     if not kind or not sess or sess["kind"] != kind:
         return
     if not target_ok(kind, sess["target"], m.dice.value):
@@ -377,7 +406,9 @@ async def on_dice(m: Message):
         if sess["tries"]:
             _count_play(m.chat.id, m.from_user.id, m.from_user.first_name or "")
         return
-    if sess["mode"] == "one" and winners(m.chat.id):
+    s = get_settings(m.chat.id)
+    limit = 1 if sess["mode"] == "one" else s["winners_limit"]
+    if len(winners(m.chat.id)) >= limit:
         return
     if sess["tries"]:
         plays = _count_play(m.chat.id, m.from_user.id, m.from_user.first_name or "")
@@ -387,7 +418,6 @@ async def on_dice(m: Message):
     if any(w["user_id"] == m.from_user.id for w in winners(m.chat.id)):
         return
     _add_winner(m.chat.id, m.from_user.id, name)
-    s = get_settings(m.chat.id)
     if s["notify_win"]:
         fb, text, eid = random.choice(WINNER_MSGS)
         line = text.format(name=esc(name)).replace(fb, f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>', 1)
@@ -397,10 +427,9 @@ async def on_dice(m: Message):
                                          reaction=[ReactionTypeEmoji(emoji="🏆")])
     except Exception:
         log.exception("couldn't add the trophy reaction")
-    if sess["mode"] == "one":
+    if len(winners(m.chat.id)) >= limit:
         end_session(m.chat.id)
-        if s["notify_end"]:
-            await m.answer(f"{pe('end','🏁')} بازی تموم شد.", parse_mode="HTML")
+        await finish_round(m.bot, m.chat.id)
 
 
 # ---------------- /end ----------------
@@ -462,5 +491,5 @@ def register(dp):
     dp.callback_query.register(cb_go, F.data == "gm:go")
     dp.callback_query.register(cb_back, F.data == "gm:back")
     dp.callback_query.register(cb_adv, F.data == "gm:adv")
-    dp.callback_query.register(cb_adv_change, F.data.regexp(r"^gm:(mode|tries|dur|tg):"))
+    dp.callback_query.register(cb_adv_change, F.data.regexp(r"^gm:(mode|tries|dur|tg|wl):"))
     dp.callback_query.register(cb_noop, F.data == "gm:noop")
