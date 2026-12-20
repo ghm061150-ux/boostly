@@ -253,6 +253,9 @@ async def send_wallet_balance_notice(user_id, amount, added=True):
     return await bot.send_message(user_id, body, parse_mode="HTML")
 
 def custom_emoji(emoji_id, fallback):
+    # no id configured yet -> plain emoji, never an empty <tg-emoji> (Telegram rejects it)
+    if not emoji_id:
+        return fallback
     return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
 
 def random_premium_emoji(fallback="✨"):
