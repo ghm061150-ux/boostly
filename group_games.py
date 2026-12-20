@@ -57,10 +57,10 @@ DICE_FACE = {1: "5456269518751948393", 2: "5456250195694080809", 3: "54563828028
 # ---------------- value tables ----------------
 # VALUE_CHECK_NOTE: dice (🎲) and dart (🎯) are plain 1..6, safe.
 # Slot/football/basketball mappings below are guesses. Test them first.
-# Telegram slot value (1..64) per symbol. Only 777 is a guess so far; fill the rest
-# with the calibration tool: an admin sends 🎰 in the group and the bot replies
-# with the value it got (see on_dice). Empty list = not calibrated yet.
-SLOT_VALUES = {"777": [64], "grape": [], "bar": [], "lemon": []}
+# Source: TDesktop's slot decoding (documented in mtcute). The value is 1..64 and
+# encodes three reels, each 0..3: 0 = BAR, 1 = grapes, 2 = lemon, 3 = seven.
+# All three reels equal gives: bar=1, grapes=22, lemon=43, 777=64.
+SLOT_VALUES = {"777": [64], "bar": [1], "grape": [22], "lemon": [43]}
 FOOTBALL_VALUES = {"goal": [3, 4, 5], "post": [2], "out": [1]}   # guess
 BASKETBALL_VALUES = {"goal": [4, 5], "rim": [2], "stuck": [3], "out": [1]}  # guess
 
@@ -80,13 +80,18 @@ OUTCOME_LABEL = {
 def init_games_db():
     with db.conn() as c:
         c.execute("CREATE TABLE IF NOT EXISTS gm_settings(chat_id INTEGER PRIMARY KEY)")
+        c.execute("CREATE TABLE IF NOT EXISTS gm_meta(k TEXT PRIMARY KEY, v TEXT)")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(gm_settings)")}
         for name, ddl in [("mode", "TEXT DEFAULT 'one'"), ("tries", "INTEGER DEFAULT 1"),
                           ("duration_min", "INTEGER DEFAULT 0"), ("notify_start", "INTEGER DEFAULT 1"),
                           ("notify_win", "INTEGER DEFAULT 1"), ("notify_end", "INTEGER DEFAULT 1"),
-                          ("show_list", "INTEGER DEFAULT 1"), ("winners_limit", "INTEGER DEFAULT 3")]:
+                          ("show_list", "INTEGER DEFAULT 1"), ("winners_limit", "INTEGER DEFAULT 0")]:
             if name not in cols:
                 c.execute(f"ALTER TABLE gm_settings ADD COLUMN {name} {ddl}")
+        # one-time reset: rounds run without limits until an admin sets them in advanced settings
+        if not c.execute("SELECT 1 FROM gm_meta WHERE k='defaults_v2'").fetchone():
+            c.execute("UPDATE gm_settings SET mode='all', tries=0, winners_limit=0")
+            c.execute("INSERT INTO gm_meta(k,v) VALUES('defaults_v2','1')")
         c.executescript("""
         CREATE TABLE IF NOT EXISTS gm_settings(
           chat_id INTEGER PRIMARY KEY, mode TEXT DEFAULT 'one', tries INTEGER DEFAULT 1,
@@ -108,7 +113,7 @@ def get_settings(chat_id):
     with db.conn() as c:
         row = c.execute("SELECT * FROM gm_settings WHERE chat_id=?", (chat_id,)).fetchone()
         if not row:
-            c.execute("INSERT INTO gm_settings(chat_id) VALUES(?)", (chat_id,))
+            c.execute("INSERT INTO gm_settings(chat_id,mode,tries,winners_limit) VALUES(?,'all',0,0)", (chat_id,))
             row = c.execute("SELECT * FROM gm_settings WHERE chat_id=?", (chat_id,)).fetchone()
         return dict(row)
 
@@ -250,7 +255,7 @@ async def cb_pick_kind(cq: CallbackQuery):
         else:
             opts = [("⚽ گل", "goal", "basketball"), ("🏀 برخورد با سبد", "rim", "basketball"),
                     ("🤏 گیر کردن", "stuck", "basketball"), ("🚫 اوت", "out", "basketball")]
-        rows = [[btn(lbl, f"gm:t:{v}", "primary")] for lbl, v, _ in opts]
+        rows = [[btn(lbl, f"gm:t:{v}", "primary", ik)] for lbl, v, ik in opts]
         rows.append([btn("🔙 بازگشت", "gm:back", "danger", "back")])
         await cq.message.edit_text(f"{pe('pick_game','🎮')} <b>کدوم نتیجه برنده باشه؟</b>", parse_mode="HTML",
                                    reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
@@ -318,16 +323,17 @@ def start_text(kind, target, s):
         ikon = pe(SLOT_KEY.get(target, "casino"), "🎰")
     else:
         ikon = pe(kind, GAME_KIND[kind])
-    mode = "👤 فقط اولین نفر" if s["mode"] == "one" else "👥 همه‌ی کسایی که بیارن"
-    tries = "نامحدود" if not s["tries"] else f"{s['tries']} بار"
-    limit = 1 if s["mode"] == "one" else s["winners_limit"]
-    dur = f"{s['duration_min']} دقیقه" if s["duration_min"] else "تا وقتی ادمین /end بزنه"
-    return (f"{pe('start','🚀')} <b>بازی شروع شد!</b>\n\n"
-            f"{ikon} <b>برنده:</b> {esc(target_label(kind, target))}\n"
-            f"{pe('mode_one','👤')} <b>حالت:</b> {mode}\n"
-            f"{pe('tries','🔁')} <b>هر کاربر:</b> {tries}\n"
-            f"🥇 <b>تعداد برنده:</b> {limit}\n"
-            f"{pe('duration','⏱')} <b>مدت:</b> {dur}")
+    lines = [f"{pe('start','🚀')} <b>بازی شروع شد!</b>", "",
+             f"{ikon} <b>برنده:</b> {esc(target_label(kind, target))}"]
+    if s["mode"] == "one":
+        lines.append(f"{pe('mode_one','👤')} <b>حالت:</b> فقط اولین نفر")
+    if s["tries"]:
+        lines.append(f"{pe('tries','🔁')} <b>هر کاربر:</b> {s['tries']} بار")
+    if s["winners_limit"] and s["mode"] != "one":
+        lines.append(f"🥇 <b>تعداد برنده:</b> {s['winners_limit']}")
+    if s["duration_min"]:
+        lines.append(f"{pe('duration','⏱')} <b>مدت:</b> {s['duration_min']} دقیقه")
+    return "\n".join(lines)
 
 
 async def cb_back(cq: CallbackQuery):
@@ -346,7 +352,7 @@ def adv_markup(s):
     def tog(v): return "✅ روشن" if v else "❌ خاموش"
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn(f"حالت برنده: {mode_txt}", "gm:mode", "primary", "mode_one")],
-        [btn("➖", "gm:wl:-1", "danger", "minus"), btn(f"🥇 تعداد برنده: {s['winners_limit']}", "gm:noop", "primary"),
+        [btn("➖", "gm:wl:-1", "danger", "minus"), btn(f"🥇 تعداد برنده: {s['winners_limit'] or 'نامحدود'}", "gm:noop", "primary"),
          btn("➕", "gm:wl:1", "success", "plus")],
         [btn("➖", "gm:tries:-1", "danger", "minus"), btn(f"🔁 تعداد دفعه: {tries_txt}", "gm:noop", "primary"),
          btn("➕", "gm:tries:1", "success", "plus")],
@@ -380,7 +386,7 @@ async def cb_adv_change(cq: CallbackQuery):
     elif action == "tries":
         set_setting(chat, "tries", max(0, min(10, s["tries"] + int(parts[2]))))
     elif action == "wl":
-        set_setting(chat, "winners_limit", max(1, min(50, s["winners_limit"] + int(parts[2]))))
+        set_setting(chat, "winners_limit", max(0, min(50, s["winners_limit"] + int(parts[2]))))
     elif action == "dur":
         set_setting(chat, "duration_min", max(0, min(600, s["duration_min"] + int(parts[2]))))
     elif action == "tg":
@@ -407,8 +413,8 @@ async def on_dice(m: Message):
             _count_play(m.chat.id, m.from_user.id, m.from_user.first_name or "")
         return
     s = get_settings(m.chat.id)
-    limit = 1 if sess["mode"] == "one" else s["winners_limit"]
-    if len(winners(m.chat.id)) >= limit:
+    limit = 1 if sess["mode"] == "one" else (s["winners_limit"] or None)
+    if limit and len(winners(m.chat.id)) >= limit:
         return
     if sess["tries"]:
         plays = _count_play(m.chat.id, m.from_user.id, m.from_user.first_name or "")
@@ -427,7 +433,7 @@ async def on_dice(m: Message):
                                          reaction=[ReactionTypeEmoji(emoji="🏆")])
     except Exception:
         log.exception("couldn't add the trophy reaction")
-    if len(winners(m.chat.id)) >= limit:
+    if limit and len(winners(m.chat.id)) >= limit:
         end_session(m.chat.id)
         await finish_round(m.bot, m.chat.id)
 
