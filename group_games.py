@@ -689,10 +689,24 @@ async def on_bot_added(upd: ChatMemberUpdated):
 
 
 # ---------------- registration ----------------
+def _debug_group_update(obj) -> bool:
+    """Debug only: logs every group message/membership change the bot receives.
+    Always returns False, so it never handles or blocks anything."""
+    try:
+        chat = obj.chat
+        if chat.type in ("group", "supergroup"):
+            text = getattr(obj, "text", None) or ""
+            log.info("group update chat=%s title=%r type=%s text=%r", chat.id, chat.title, chat.type, text[:60])
+    except Exception:
+        pass
+    return False
+
+
 def register(dp):
     """Call once from bot.py, BEFORE the catch-all fallback handler, so dice and
     /game messages are seen by these handlers first."""
     group = F.chat.type.in_({"group", "supergroup"})
+    dp.message.register(lambda m: None, _debug_group_update)
     dp.my_chat_member.register(on_bot_added)
     dp.message.register(cmd_game, Command("game"), group)
     dp.message.register(cmd_end, Command("end"), group)
