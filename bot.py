@@ -3859,28 +3859,10 @@ async def giveaway_scheduler():
         await asyncio.sleep(30)
 
 
-# ---- diagnostic: log every incoming update before any handler sees it ----
-from aiogram import BaseMiddleware as _BM
-
-class _UpdateLog(_BM):
-    async def __call__(self, handler, event, data):
-        try:
-            msg = getattr(event, "message", None) or getattr(event, "edited_message", None) \
-                or getattr(event, "callback_query", None) or getattr(event, "my_chat_member", None)
-            chat = getattr(msg, "chat", None) or getattr(getattr(msg, "message", None), "chat", None)
-            log.info("UPDATE id=%s kind=%s chat=%s type=%s text=%r", event.update_id,
-                     "msg" if msg is not None else "other",
-                     getattr(chat, "id", None), getattr(chat, "type", None),
-                     (getattr(msg, "text", None) or "")[:40])
-        except Exception:
-            log.exception("update log failed")
-        return await handler(event, data)
-
-dp.update.outer_middleware(_UpdateLog())
 group_games.register(dp)  # group /game, /end and dice handlers must come before the catch-all
 @dp.message()
 async def fallback(m:Message):
-    if m.chat.id==MANAGEMENT_GROUP_ID: return
+    if m.chat.id==MANAGEMENT_GROUP_ID or m.chat.type in ("group","supergroup"): return
     await m.answer("لطفاً از دکمه‌های منو استفاده کنید یا /start را بزنید.",reply_markup=home(m.from_user.id))
 
 class BlockedUserMiddleware:
@@ -3888,7 +3870,7 @@ class BlockedUserMiddleware:
         user_obj=getattr(event,"from_user",None)
         chat=getattr(event,"chat",None)
         if chat is None and getattr(event,"message",None): chat=event.message.chat
-        if chat is not None and chat.type != "private" and chat.id != MANAGEMENT_GROUP_ID: return None
+        if chat is not None and chat.type not in ("private", "group", "supergroup") and chat.id != MANAGEMENT_GROUP_ID: return None
         if user_obj and not user_obj.is_bot:
             if chat is not None and chat.type == "private" and not db.is_staff(user_obj.id) and db.setting("bot_enabled","1") != "1": return None
             u=db.user(user_obj.id)
