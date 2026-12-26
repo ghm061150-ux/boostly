@@ -391,6 +391,10 @@ async def deliver_bonus_claim(user_id:int, first_name:str, username:str, payload
 
 @dp.message(CommandStart())
 async def start(m:Message,state:FSMContext):
+    if m.chat.type in ("group","supergroup"):
+        # /start inside a group: just the group welcome, never the private onboarding
+        await group_games.send_group_welcome(m.bot, m.chat.id)
+        return
     existing = db.user(m.from_user.id)
     db.upsert_user(m.from_user); await state.clear()
     if not existing:
@@ -3955,6 +3959,7 @@ async def main():
     asyncio.create_task(gram_watch.run_forever())
     asyncio.create_task(giveaway_scheduler())
     group_games.start_game_watchdog(bot)
+    group_games.start_lottery_watchdog(bot)
     await notify_owner_deploy()
     log.info("Boostly Ads started with long polling")
     await dp.start_polling(bot,allowed_updates=dp.resolve_used_update_types())
