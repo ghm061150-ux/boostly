@@ -3859,6 +3859,24 @@ async def giveaway_scheduler():
         await asyncio.sleep(30)
 
 
+# ---- diagnostic: log every incoming update before any handler sees it ----
+from aiogram import BaseMiddleware as _BM
+
+class _UpdateLog(_BM):
+    async def __call__(self, handler, event, data):
+        try:
+            msg = getattr(event, "message", None) or getattr(event, "edited_message", None) \
+                or getattr(event, "callback_query", None) or getattr(event, "my_chat_member", None)
+            chat = getattr(msg, "chat", None) or getattr(getattr(msg, "message", None), "chat", None)
+            log.info("UPDATE id=%s kind=%s chat=%s type=%s text=%r", event.update_id,
+                     "msg" if msg is not None else "other",
+                     getattr(chat, "id", None), getattr(chat, "type", None),
+                     (getattr(msg, "text", None) or "")[:40])
+        except Exception:
+            log.exception("update log failed")
+        return await handler(event, data)
+
+dp.update.outer_middleware(_UpdateLog())
 group_games.register(dp)  # group /game, /end and dice handlers must come before the catch-all
 @dp.message()
 async def fallback(m:Message):
