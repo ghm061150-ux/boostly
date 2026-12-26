@@ -219,8 +219,13 @@ async def is_admin(bot, chat_id, user_id):
     try:
         m = await bot.get_chat_member(chat_id, user_id)
         return m.status in ("administrator", "creator")
-    except Exception:
+    except Exception as e:
+        log.warning("admin check failed chat=%s user=%s: %s", chat_id, user_id, e)
         return False
+
+
+NOT_ADMIN_TEXT = ("⚠️ این دستور فقط برای ادمین‌های گروهه. "
+                  "اگه ادمینی و بازم جواب نمی‌گیری، بات رو ادمین گروه کن و دوباره بزن.")
 
 
 def target_ok(kind, target, value):
@@ -258,6 +263,7 @@ def menu_markup():
 
 async def cmd_game(m: Message):
     if not await is_admin(m.bot, m.chat.id, m.from_user.id):
+        await m.reply(NOT_ADMIN_TEXT)
         return
     if get_session(m.chat.id):
         await m.reply(f"{pe('start','🚀')} یه بازی در جریان هست. با /end تمومش کن.", parse_mode="HTML")
@@ -466,6 +472,7 @@ async def on_dice(m: Message):
 # ---------------- /end ----------------
 async def cmd_end(m: Message):
     if not await is_admin(m.bot, m.chat.id, m.from_user.id):
+        await m.reply(NOT_ADMIN_TEXT)
         return
     if lt_active(m.chat.id):
         await finish_lottery(m.bot, m.chat.id)
@@ -533,6 +540,7 @@ def lt_settings_markup(chat_id):
 
 async def cmd_lottery(m: Message):
     if not await is_admin(m.bot, m.chat.id, m.from_user.id):
+        await m.reply(NOT_ADMIN_TEXT)
         return
     if lt_active(m.chat.id):
         await m.reply("یه لاتاری در جریان هست. با /end تمومش کن.")
