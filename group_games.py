@@ -40,8 +40,12 @@ EMO = {
 LT_EMO = {
     "started": "5282806754718012568", "per_msg": "5974464899336637626", "wait": "5787321032377378670",
     "settings": "5974104203688152439", "ended": "5820914716083491557", "list": "6001526766714227911",
-    "kicked": "6039706685218491358",
+    "kicked": "6039706685218491358", "winners": "5424767999515040992", "duration": "5936170807716745162",
 }
+DUR_UNITS = {"day": 1440, "hour": 60, "minute": 1}      # minutes per unit
+DUR_STEP = {"day": 1, "hour": 1, "minute": 5}           # ➕➖ step per unit
+DUR_MAX = {"day": 30, "hour": 23, "minute": 55}         # upper bound per unit
+UNIT_FA = {"day": "روز", "hour": "ساعت", "minute": "دقیقه"}
 RANDOM_PREMIUM = ["5821017653564675773", "5823629217018942182", "5821422617441080163",
                   "5823716537999046267", "5823234251826401952"]
 LT_BTN = {
@@ -92,6 +96,8 @@ OUTCOME_LABEL = {
 # ---------------- storage ----------------
 def init_lottery_db():
     with db.conn() as c:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(lt_entries)")} if c.execute(
+            "SELECT name FROM sqlite_master WHERE name='lt_entries'").fetchone() else set()
         c.executescript("""
         CREATE TABLE IF NOT EXISTS lt_sessions(
           chat_id INTEGER PRIMARY KEY, active INTEGER DEFAULT 1, winners_count INTEGER DEFAULT 1,
@@ -102,6 +108,10 @@ def init_lottery_db():
         CREATE TABLE IF NOT EXISTS lt_winners(
           id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, user_id INTEGER, name TEXT, created_at TEXT);
         """)
+        if "last_msg_id" not in {r["name"] for r in c.execute("PRAGMA table_info(lt_entries)")}:
+            c.execute("ALTER TABLE lt_entries ADD COLUMN last_msg_id INTEGER")
+        if "msg_id" not in {r["name"] for r in c.execute("PRAGMA table_info(lt_winners)")}:
+            c.execute("ALTER TABLE lt_winners ADD COLUMN msg_id INTEGER")
 
 
 def lt_active(chat_id):
@@ -112,6 +122,8 @@ def lt_active(chat_id):
 def init_games_db():
     init_lottery_db()
     with db.conn() as c:
+        if "msg_id" not in {r["name"] for r in c.execute("PRAGMA table_info(gm_winners)")}:
+            c.execute("ALTER TABLE gm_winners ADD COLUMN msg_id INTEGER")
         c.execute("CREATE TABLE IF NOT EXISTS gm_settings(chat_id INTEGER PRIMARY KEY)")
         c.execute("CREATE TABLE IF NOT EXISTS gm_meta(k TEXT PRIMARY KEY, v TEXT)")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(gm_settings)")}
@@ -192,10 +204,10 @@ def _count_play(chat_id, user_id, name):
         return c.execute("SELECT plays FROM gm_plays WHERE chat_id=? AND user_id=?", (chat_id, user_id)).fetchone()["plays"]
 
 
-def _add_winner(chat_id, user_id, name):
+def _add_winner(chat_id, user_id, name, msg_id=None):
     with db.conn() as c:
-        c.execute("INSERT INTO gm_winners(chat_id,user_id,name,created_at) VALUES(?,?,?,?)",
-                  (chat_id, user_id, name, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        c.execute("INSERT INTO gm_winners(chat_id,user_id,name,msg_id,created_at) VALUES(?,?,?,?,?)",
+                  (chat_id, user_id, name, msg_id, datetime.now(timezone.utc).isoformat(timespec="seconds")))
 
 
 # ---------------- helpers ----------------
@@ -219,6 +231,19 @@ def btn(text, cb, style=None, icon_key=None):
         return InlineKeyboardButton(text=text, callback_data=cb)
 
 
+def msg_link(chat_id, msg_id):
+    """Public link to a message in a supergroup (-100… ids). None for other chats."""
+    if msg_id and str(chat_id).startswith("-100"):
+        return f"https://t.me/c/{str(chat_id)[4:]}/{msg_id}"
+    return None
+
+
+def winner_line(i, name, user_id, chat_id, msg_id):
+    link = msg_link(chat_id, msg_id)
+    tail = f' (<a href="{link}">پیام برنده</a>)' if link else ""
+    return f"{i}. {_link(user_id, name)}{tail}"
+
+
 def _link(user_id, name):
     return f'<a href="tg://user?id={int(user_id)}">{esc(name)}</a>'
 
@@ -236,8 +261,8 @@ async def is_admin(bot, chat_id, user_id):
         return False
 
 
-NOT_ADMIN_TEXT = ("⚠️ این دستور فقط برای ادمین‌های گروهه. "
-                  "اگه ادمینی و بازم جواب نمی‌گیری، بات رو ادمین گروه کن و دوباره بزن.")
+NOT_ADMIN_TEXT = ("⚠️ <b>این دستور فقط برای مدیران گروه است.</b>\n"
+                  "اگر مدیر هستید و پاسخی دریافت نکردید، ربات را مدیر گروه کنید.")
 
 
 def target_ok(kind, target, value):
@@ -254,7 +279,7 @@ def target_ok(kind, target, value):
 
 def target_label(kind, target):
     if kind in NUMBER_GAMES:
-        return f"{GAME_KIND[kind]} عدد {target}"
+        return f"عدد {target}"
     return OUTCOME_LABEL.get(kind, {}).get(target, str(target))
 
 
@@ -366,16 +391,19 @@ def start_text(kind, target, s):
         ikon = pe(SLOT_KEY.get(target, "casino"), "🎰")
     else:
         ikon = pe(kind, GAME_KIND[kind])
-    lines = [f"{pe('start','🚀')} <b>بازی شروع شد!</b>", "",
+    lines = [f"{pe('start','🚀')} <b>بازی شروع شد</b>", "",
              f"{ikon} <b>برنده:</b> {esc(target_label(kind, target))}"]
+    quote = []
     if s["mode"] == "one":
-        lines.append(f"{pe('mode_one','👤')} <b>حالت:</b> فقط اولین نفر")
+        quote.append("<b>حالت:</b> فقط اولین نفر")
     if s["tries"]:
-        lines.append(f"{pe('tries','🔁')} <b>هر کاربر:</b> {s['tries']} بار")
+        quote.append(f"<b>تعداد دفعه برای هر کاربر:</b> {s['tries']}")
     if s["winners_limit"] and s["mode"] != "one":
-        lines.append(f"🥇 <b>تعداد برنده:</b> {s['winners_limit']}")
+        quote.append(f"<b>تعداد برنده:</b> {s['winners_limit']}")
     if s["duration_min"]:
-        lines.append(f"{pe('duration','⏱')} <b>مدت:</b> {s['duration_min']} دقیقه")
+        quote.append(f"<b>مدت:</b> {s['duration_min']} دقیقه")
+    if quote:
+        lines += ["", "<blockquote>" + "\n".join(quote) + "</blockquote>"]
     return "\n".join(lines)
 
 
@@ -466,7 +494,7 @@ async def on_dice(m: Message):
     name = m.from_user.first_name or (("@" + m.from_user.username) if m.from_user.username else "کاربر")
     if any(w["user_id"] == m.from_user.id for w in winners(m.chat.id)):
         return
-    _add_winner(m.chat.id, m.from_user.id, name)
+    _add_winner(m.chat.id, m.from_user.id, name, m.message_id)
     if s["notify_win"]:
         fb, text, eid = random.choice(WINNER_MSGS)
         await m.reply(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji> ' + text.format(name=_link(m.from_user.id, name)),
@@ -500,16 +528,18 @@ async def cmd_end(m: Message):
 
 async def finish_round(bot, chat_id):
     s = get_settings(chat_id)
+    ws = winners(chat_id)
+    parts = []
     if s["notify_end"]:
-        await bot.send_message(chat_id, f"{pe('end','🏁')} <b>بازی تموم شد.</b>", parse_mode="HTML")
+        parts.append(f"{pe('end','🏁')} <b>بازی به پایان رسید</b>")
     if s["show_list"]:
-        ws = winners(chat_id)
         if ws:
-            lines = [f"{i}. {_link(w['user_id'], w['name'])}" for i, w in enumerate(ws, start=1)]
-            await bot.send_message(chat_id, f"{pe('list','📄')} <b>برنده‌های این بازی</b>\n" + "\n".join(lines),
-                                   parse_mode="HTML")
+            lines = [winner_line(i, w["name"], w["user_id"], chat_id, w.get("msg_id")) for i, w in enumerate(ws, start=1)]
+            parts.append(f"<blockquote>{pe('list','📋')} <b>لیست برندگان</b>\n" + "\n".join(lines) + "</blockquote>")
         else:
-            await bot.send_message(chat_id, "کسی برنده نشد.")
+            parts.append("<blockquote>کسی در این بازی برنده نشد.</blockquote>")
+    if parts:
+        await bot.send_message(chat_id, "\n\n".join(parts), parse_mode="HTML")
 
 
 async def watchdog(bot):
@@ -533,10 +563,24 @@ def start_game_watchdog(bot):
 
 
 # ---------------- lottery ----------------
-# admins/owner: /lottery  -> set winners + minutes (➕➖), admins in/out, start
+# admins/owner: /lottery -> winners, duration (one unit at a time), admins in/out, start
 # every normal group message while it runs = 1 ticket for that user
 # /kick (reply) -> that user is removed and blocked from this lottery
 LT_WIZ = {}
+
+
+def _lt_w(chat_id):
+    return LT_WIZ.setdefault(chat_id, {"winners": 1, "unit": "minute", "value": 10, "admins": 0})
+
+
+def _lt_minutes(w):
+    return w["value"] * DUR_UNITS[w["unit"]]
+
+
+def _lt_duration_text(w):
+    if not w["value"]:
+        return "نامحدود (تا /end)"
+    return f"{w['value']} {UNIT_FA[w['unit']]}"
 
 
 def _ibtn(text, cb, style, icon_id):
@@ -550,17 +594,19 @@ def _ibtn(text, cb, style, icon_id):
 
 
 def lt_settings_markup(chat_id):
-    w = LT_WIZ.get(chat_id, {"winners": 1, "minutes": 10, "admins": 0})
+    w = _lt_w(chat_id)
     adm = ("ادمین‌ها حساب میشن", "admins") if w["admins"] else ("ادمین‌ها حساب نمیشن", "no_admins")
-    dur = "نامحدود (تا /end)" if not w["minutes"] else f"{w['minutes']} دقیقه"
+    unit_row = [_ibtn(UNIT_FA[u], f"lt:u:{u}", "success" if w["unit"] == u else "primary", LT_EMO["duration"])
+                for u in ("day", "hour", "minute")]
     return InlineKeyboardMarkup(inline_keyboard=[
         [_ibtn("کم", "lt:w:-1", "danger", LT_BTN["less"]),
          _ibtn(f"برنده: {w['winners']}", "gm:noop", "primary", LT_BTN["winners"]),
          _ibtn("زیاد", "lt:w:1", "success", LT_BTN["more"])],
-        [_ibtn("کم", "lt:m:-5", "danger", LT_BTN["less"]),
-         _ibtn(f"تایم: {dur}", "gm:noop", "primary", LT_BTN["time"]),
-         _ibtn("زیاد", "lt:m:5", "success", LT_BTN["more"])],
-        [_ibtn("تایم نامحدود", "lt:m:0", "primary", LT_BTN["unlimited"])],
+        unit_row,
+        [_ibtn("کم", "lt:v:-1", "danger", LT_BTN["less"]),
+         _ibtn(f"مدت: {_lt_duration_text(w)}", "gm:noop", "primary", LT_BTN["time"]),
+         _ibtn("زیاد", "lt:v:1", "success", LT_BTN["more"])],
+        [_ibtn("تایم نامحدود", "lt:v:0", "primary", LT_BTN["unlimited"])],
         [_ibtn(adm[0], "lt:a", "primary", LT_BTN[adm[1]])],
         [_ibtn("شروع لاتاری", "lt:go", "success", None)],
     ])
@@ -568,43 +614,49 @@ def lt_settings_markup(chat_id):
 
 async def cmd_lottery(m: Message):
     if not await is_admin(m.bot, m.chat.id, m.from_user.id):
-        await m.reply(NOT_ADMIN_TEXT)
+        await m.reply(NOT_ADMIN_TEXT, parse_mode="HTML")
         return
     if lt_active(m.chat.id):
-        await m.reply("یه لاتاری در جریان هست. با /end تمومش کن.")
+        await m.reply("یک لاتاری در جریان است. برای پایان دادن، <b>/end</b> را بفرستید.", parse_mode="HTML")
         return
-    LT_WIZ.setdefault(m.chat.id, {"winners": 1, "minutes": 10, "admins": 0})
+    _lt_w(m.chat.id)
     await m.reply(f"{pe(LT_EMO['settings'],'⚙️')} <b>تنظیمات لاتاری</b>", parse_mode="HTML",
                   reply_markup=lt_settings_markup(m.chat.id))
 
 
 async def cb_lt(cq: CallbackQuery):
     if not await is_admin(cq.bot, cq.message.chat.id, cq.from_user.id):
-        await cq.answer("فقط ادمین‌ها."); return
+        await cq.answer("فقط مدیران گروه."); return
     chat = cq.message.chat.id
-    w = LT_WIZ.setdefault(chat, {"winners": 1, "minutes": 10, "admins": 0})
+    w = _lt_w(chat)
     parts = cq.data.split(":")
     if parts[1] == "w":
         w["winners"] = max(1, min(50, w["winners"] + int(parts[2])))
-    elif parts[1] == "m":
+    elif parts[1] == "u":
+        w["unit"] = parts[2]
+        w["value"] = min(w["value"], DUR_MAX[w["unit"]])
+    elif parts[1] == "v":
         if parts[2] == "0":
-            w["minutes"] = 0
+            w["value"] = 0
         else:
-            w["minutes"] = max(5, min(600, (w["minutes"] or 0) + int(parts[2])))
+            step = DUR_STEP[w["unit"]] * int(parts[2])
+            w["value"] = max(0, min(DUR_MAX[w["unit"]], w["value"] + step))
     elif parts[1] == "a":
         w["admins"] = 0 if w["admins"] else 1
     elif parts[1] == "go":
         now = datetime.now(timezone.utc)
-        ends = (now + timedelta(minutes=w["minutes"])).isoformat(timespec="seconds") if w["minutes"] else None
+        minutes = _lt_minutes(w)
+        ends = (now + timedelta(minutes=minutes)).isoformat(timespec="seconds") if minutes else None
         with db.conn() as c:
             c.execute("DELETE FROM lt_entries WHERE chat_id=?", (chat,))
             c.execute("INSERT OR REPLACE INTO lt_sessions(chat_id,active,winners_count,ends_at,include_admins,created_at) "
                       "VALUES(?,1,?,?,?,?)", (chat, w["winners"], ends, w["admins"], now.isoformat(timespec="seconds")))
         await cq.message.edit_text(
             f"{pe(LT_EMO['started'],'🎉')} <b>لاتاری شروع شد</b>\n"
-            f"{pe(LT_EMO['per_msg'],'💬')} هر پیام = ۱ شانس\n"
-            f"{pe(LT_EMO['wait'],'⏳')} منتظر چی هستید؟ شروع کنید!\n\n"
-            f"🏆 برنده: {w['winners']} نفر · ⏱ {('نامحدود تا /end') if not w['minutes'] else str(w['minutes']) + ' دقیقه'}",
+            f"{pe(LT_EMO['per_msg'],'💬')} <b>هر پیام = 1 شانس</b>\n"
+            f"{pe(LT_EMO['wait'],'⏳')} <b>منتظر چی هستید؟ شروع کنید!</b>\n\n"
+            f"<blockquote>{pe(LT_EMO['winners'],'🏆')} <b>برنده: {w['winners']} نفر</b>\n"
+            f"{pe(LT_EMO['duration'],'⏱')} <b>{_lt_duration_text(w)}</b></blockquote>",
             parse_mode="HTML")
         await cq.answer(); return
     await cq.message.edit_reply_markup(reply_markup=lt_settings_markup(chat))
@@ -628,9 +680,9 @@ async def lt_count(m: Message):
         row = c.execute("SELECT blocked FROM lt_entries WHERE chat_id=? AND user_id=?", (m.chat.id, m.from_user.id)).fetchone()
         if row and row["blocked"]:
             return
-        c.execute("INSERT INTO lt_entries(chat_id,user_id,name,tickets,blocked) VALUES(?,?,?,1,0) "
-                  "ON CONFLICT(chat_id,user_id) DO UPDATE SET tickets=tickets+1, name=excluded.name",
-                  (m.chat.id, m.from_user.id, name))
+        c.execute("INSERT INTO lt_entries(chat_id,user_id,name,tickets,blocked,last_msg_id) VALUES(?,?,?,1,0,?) "
+                  "ON CONFLICT(chat_id,user_id) DO UPDATE SET tickets=tickets+1, name=excluded.name, last_msg_id=excluded.last_msg_id",
+                  (m.chat.id, m.from_user.id, name, m.message_id))
 
 
 async def cmd_kick_lottery(m: Message):
@@ -643,7 +695,7 @@ async def cmd_kick_lottery(m: Message):
         c.execute("INSERT INTO lt_entries(chat_id,user_id,name,tickets,blocked) VALUES(?,?,?,0,1) "
                   "ON CONFLICT(chat_id,user_id) DO UPDATE SET tickets=0, blocked=1",
                   (m.chat.id, target.id, target.first_name or ""))
-    await m.reply(f"{pe(LT_EMO['kicked'],'🚫')} کاربر از لاتاری حذف شد.", parse_mode="HTML")
+    await m.reply(f"{pe(LT_EMO['kicked'],'🚫')} <b>کاربر از لاتاری حذف شد.</b>", parse_mode="HTML")
 
 
 async def finish_lottery(bot, chat_id):
@@ -653,7 +705,7 @@ async def finish_lottery(bot, chat_id):
     with db.conn() as c:
         c.execute("UPDATE lt_sessions SET active=0 WHERE chat_id=?", (chat_id,))
         pool = [dict(r) for r in c.execute(
-            "SELECT user_id, name, tickets FROM lt_entries WHERE chat_id=? AND blocked=0 AND tickets>0", (chat_id,))]
+            "SELECT user_id, name, tickets, last_msg_id FROM lt_entries WHERE chat_id=? AND blocked=0 AND tickets>0", (chat_id,))]
     chosen = []
     pool_w = list(pool)
     for _ in range(min(sess["winners_count"], len(pool_w))):
@@ -667,15 +719,15 @@ async def finish_lottery(bot, chat_id):
                 break
     with db.conn() as c:
         for w in chosen:
-            c.execute("INSERT INTO lt_winners(chat_id,user_id,name,created_at) VALUES(?,?,?,?)",
-                      (chat_id, w["user_id"], w["name"], datetime.now(timezone.utc).isoformat(timespec="seconds")))
-    await bot.send_message(chat_id, f"{pe(LT_EMO['ended'],'🏁')} <b>لاتاری به پایان رسید</b>", parse_mode="HTML")
+            c.execute("INSERT INTO lt_winners(chat_id,user_id,name,msg_id,created_at) VALUES(?,?,?,?,?)",
+                      (chat_id, w["user_id"], w["name"], w["last_msg_id"], datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    text = f"{pe(LT_EMO['ended'],'🏁')} <b>لاتاری به پایان رسید</b>"
     if chosen:
-        lines = [f"{i}. {_link(w['user_id'], w['name'])}" for i, w in enumerate(chosen, start=1)]
-        await bot.send_message(chat_id, f"{pe(LT_EMO['list'],'📋')} <b>لیست برندگان:</b>\n" + "\n".join(lines),
-                               parse_mode="HTML")
+        lines = [winner_line(i, w["name"], w["user_id"], chat_id, w["last_msg_id"]) for i, w in enumerate(chosen, start=1)]
+        text += f"\n\n<blockquote>{pe(LT_EMO['list'],'📋')} <b>لیست برندگان</b>\n" + "\n".join(lines) + "</blockquote>"
     else:
-        await bot.send_message(chat_id, "کسی توی این لاتاری شانس نداشت.")
+        text += "\n\n<blockquote>کسی در این لاتاری برنده نشد.</blockquote>"
+    await bot.send_message(chat_id, text, parse_mode="HTML")
 
 
 async def lottery_watchdog(bot):
